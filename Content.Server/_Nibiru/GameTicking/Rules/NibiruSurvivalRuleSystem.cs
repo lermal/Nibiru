@@ -1,6 +1,8 @@
+using System.Linq;
 using Content.Server._Nibiru.World;
 using Content.Server.Administration.Logs;
 using Content.Server.Chat.Managers;
+using Content.Server.GameTicking;
 using Content.Server.GameTicking.Rules;
 using Content.Shared._Nibiru.GameTicking.Rules;
 using Content.Shared.Database;
@@ -44,6 +46,7 @@ public sealed partial class NibiruSurvivalRuleSystem : GameRuleSystem<NibiruSurv
         base.Initialize();
 
         SubscribeLocalEvent<PlayerBeforeSpawnEvent>(OnBeforeSpawn);
+        SubscribeLocalEvent<RulePlayerSpawningEvent>(OnRulePlayerSpawning, after: [typeof(NibiruFactionLeaderSystem)]);
     }
 
     /// <summary>
@@ -59,6 +62,37 @@ public sealed partial class NibiruSurvivalRuleSystem : GameRuleSystem<NibiruSurv
         base.Added(uid, comp, gameRule, args);
 
         _world.InitializeWorld(comp);
+    }
+
+    private void OnRulePlayerSpawning(RulePlayerSpawningEvent ev)
+    {
+        var query = EntityQueryEnumerator<NibiruSurvivalRuleComponent, GameRuleComponent>();
+        var active = false;
+        while (query.MoveNext(out var uid, out _, out var rule))
+        {
+            if (GameTicker.IsGameRuleActive(uid, rule))
+            {
+                active = true;
+                break;
+            }
+        }
+
+        if (!active)
+            return;
+
+        foreach (var player in ev.PlayerPool.ToArray())
+        {
+            if (!ev.Profiles.TryGetValue(player.UserId, out var profile))
+                continue;
+
+            var spawnEv = new PlayerBeforeSpawnEvent(player, profile, null, false, EntityUid.Invalid);
+            OnBeforeSpawn(spawnEv);
+            if (!spawnEv.Handled)
+                continue;
+
+            GameTicker.PlayerJoinGame(player);
+            ev.PlayerPool.Remove(player);
+        }
     }
 
     private void OnBeforeSpawn(PlayerBeforeSpawnEvent ev)
@@ -91,12 +125,28 @@ public sealed partial class NibiruSurvivalRuleSystem : GameRuleSystem<NibiruSurv
                 }
             }
 
-            if (!string.IsNullOrEmpty(factionName) && entity != null)
+            if (!string.IsNullOrEmpty(factionName) && entity != null && !HasComp<FactionComponent>(entity.Value))
             {
                 _factionSystem.TryJoinPlayerToFaction(entity.Value, factionName);
             }
 
             ev.Handled = true;
+
+            if (entity != null)
+            {
+                GameTicker.PlayersJoinedRoundNormally++;
+                var complete = new PlayerSpawnCompleteEvent(
+                    entity.Value,
+                    ev.Player,
+                    ev.JobId,
+                    ev.LateJoin,
+                    false,
+                    GameTicker.PlayersJoinedRoundNormally,
+                    ev.Station,
+                    ev.Profile);
+                RaiseLocalEvent(entity.Value, complete, true);
+            }
+
             return;
         }
     }

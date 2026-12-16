@@ -3,6 +3,7 @@ using Content.Server.Popups;
 using Content.Shared.Construction.Prototypes;
 using Content.Server.Administration.Logs;
 using Content.Server.Chat.Managers;
+using Content.Server._Nibiru.World.Persistence;
 using Robust.Shared.Random;
 using Content.Server.Mind;
 using Robust.Shared.Map;
@@ -32,6 +33,7 @@ public sealed partial class FactionSystem : EntitySystem
     [Dependency] private IEntityManager _entityManager = default!;
     [Dependency] private IChatManager _chatManager = default!;
     [Dependency] private SharedVisualBodySystem _visualBody = default!;
+    [Dependency] private ChunkPersistenceSystem _chunks = default!;
 
     /// <summary>
     /// Cash available factions for send to clients
@@ -57,7 +59,6 @@ public sealed partial class FactionSystem : EntitySystem
     {
         SubscribeLocalEvent<FactionComponent, MobStateChangedEvent>(OnMobStateChanged);
         SubscribeLocalEvent<FactionComponent, ComponentStartup>(OnFactionStartup);
-        SubscribeLocalEvent<FactionComponent, ComponentShutdown>(OnFactionShutdown);
 
         SubscribeLocalEvent<RoundRestartCleanupEvent>(OnRoundRestart);
         SubscribeLocalEvent<MapCreatedEvent>(OnMapCreated);
@@ -65,7 +66,8 @@ public sealed partial class FactionSystem : EntitySystem
 
     private void OnMapCreated(MapCreatedEvent ev)
     {
-        // When new map is created, register all existing factions on it
+        RestorePersistedFactions();
+
         var query = EntityQueryEnumerator<FactionComponent>();
         while (query.MoveNext(out var factionUid, out var faction))
         {
@@ -171,5 +173,15 @@ public sealed partial class FactionSystem : EntitySystem
             leaderComp.MemberData.Add(data);
         }
         Dirty(leaderUid, leaderComp);
+    }
+
+    public bool FactionExists(string factionName)
+    {
+        return TryGetFactionData(factionName, out _);
+    }
+
+    public bool IsFactionDeleted(string factionName)
+    {
+        return _chunks.IsFactionDeleted(factionName);
     }
 }

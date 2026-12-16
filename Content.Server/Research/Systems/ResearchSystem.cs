@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using Content.Server._Nibiru.World.Persistence;
 using Content.Server.Administration.Logs;
 using Content.Server.Radio.EntitySystems;
 using Content.Shared.Access.Systems;
@@ -16,6 +17,7 @@ namespace Content.Server.Research.Systems
     public sealed partial class ResearchSystem : SharedResearchSystem
     {
         [Dependency] private IAdminLogManager _adminLog = default!;
+        [Dependency] private ChunkPersistenceSystem _chunks = default!;
         [Dependency] private IGameTiming _timing = default!;
         [Dependency] private AccessReaderSystem _accessReader = default!;
         [Dependency] private EntityLookupSystem _lookup = default!;

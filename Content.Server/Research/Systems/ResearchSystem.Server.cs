@@ -48,6 +48,7 @@ public sealed partial class ResearchSystem
         }
 
         HandleFactionDatabaseModified(uid);
+        PersistFactionResearchFromServer(uid);
     }
 
     private bool CanRun(EntityUid uid)

@@ -1,5 +1,5 @@
 using Content.Server._CE.ZLevels.Core;
-using Content.Server._Nibiru.SaveLoad;
+using Content.Server._Nibiru.World.Persistence;
 using Content.Server.Administration.Managers;
 using Content.Server.Atmos.EntitySystems;
 using Content.Server.GameTicking;
@@ -50,39 +50,12 @@ public sealed partial class NibiruWorldSystem : SharedNibiruWorldSystem
     [Dependency] private SharedTransformSystem _transform = default!;
     [Dependency] private MetaDataSystem _metadata = default!;
     [Dependency] private IConfigurationManager _cfg = default!;
-
-    public override void Initialize()
-    {
-        base.Initialize();
-        SubscribeLocalEvent<LoadingMapsEvent>(OnLoadingMaps);
-    }
-
-    private void OnLoadingMaps(LoadingMapsEvent ev)
-    {
-        var saveSys = EntityManager.System<Content.Server._Nibiru.SaveLoad.NibiruRoundSaveSystem>();
-        if (saveSys.SaveToLoad != null)
-        {
-            // Clear maps selected in lobby to let our save have priority
-            ev.Maps.Clear();
-        }
-    }
+    [Dependency] private ChunkPersistenceSystem _chunkPersistence = default!;
+    [Dependency] private PlayerPersistenceSystem _playerPersistence = default!;
 
     public EntityUid InitializeWorld(NibiruSurvivalRuleComponent rule)
     {
         Rule = rule;
-
-        var saveSys = EntityManager.System<Content.Server._Nibiru.SaveLoad.NibiruRoundSaveSystem>();
-        if (saveSys.SaveToLoad != null)
-        {
-            var success = saveSys.LoadSavedMaps(out var loadedCave, out var loadedWorld, out _);
-            if (success)
-            {
-                rule.WorldMap = loadedWorld;
-                rule.CaveMap = loadedCave;
-                saveSys.ClearLoad();
-                return loadedWorld;
-            }
-        }
 
         // Create Z-levels network
         var network = _ceZLevels.CreateZNetwork();
@@ -126,6 +99,9 @@ public sealed partial class NibiruWorldSystem : SharedNibiruWorldSystem
 
         // Add all maps to network
         _ceZLevels.TryAddMapsIntoZNetwork(network, zNetworkMaps);
+
+        foreach (var (mapUid, depth) in zNetworkMaps)
+            _chunkPersistence.RegisterGrid(mapUid, depth);
 
         if (HasComp<LightCycleComponent>(caveMap))
             RemComp<LightCycleComponent>(caveMap);
@@ -178,9 +154,7 @@ public sealed partial class NibiruWorldSystem : SharedNibiruWorldSystem
     }
 
     /// <summary>
-    /// Creates or allocates a free map for the player.
-    /// Called from PlayerBeforeSpawnEvent. If a saved entity exists, reconnects to it.
-    /// Otherwise spawns a new character.
+    /// Spawns a new character for the player on the survival world map.
     /// </summary>
     public EntityUid? SpawnPlayer(PlayerBeforeSpawnEvent ev)
     {
@@ -190,41 +164,38 @@ public sealed partial class NibiruWorldSystem : SharedNibiruWorldSystem
         if (rule.WorldMap == EntityUid.Invalid)
             return null;
 
-        // Check for a saved body matching this player
-        var userId = ev.Player.UserId;
-        var savedQuery = EntityQueryEnumerator<NibiruSavedPlayerComponent, MetaDataComponent>();
-
-        while (savedQuery.MoveNext(out var uid, out var saved, out var meta))
-        {
-            return uid;
-        }
-
-        // No saved entity — spawn a new character normally.
-        var spawnTiles = GetSpawnTiles(1);
         EntityCoordinates coords;
-
-        if (spawnTiles.Count > 0)
+        var restored = _playerPersistence.TryGetSavedLocation(ev.Player, ev.Profile, out coords);
+        if (!restored)
         {
-            coords = Turf.GetTileCenter(spawnTiles.First());
-        }
-        else
-        {
-            Log.Warning($"Nibiru: Could not find spawn tiles on map {rule.WorldMap}! Falling back to (0,0).");
-            coords = new EntityCoordinates(rule.WorldMap, Vector2.Zero);
+            var spawnTiles = GetSpawnTiles(1);
+
+            if (spawnTiles.Count > 0)
+            {
+                coords = Turf.GetTileCenter(spawnTiles.First());
+            }
+            else
+            {
+                Log.Warning($"Nibiru: Could not find spawn tiles on map {rule.WorldMap}! Falling back to (0,0).");
+                coords = new EntityCoordinates(rule.WorldMap, Vector2.Zero);
+            }
+
+            var spawnBox = Box2.CenteredAround(coords.Position, new Vector2(SpawnAreaRadius));
+            var freeTiles = GetFreeTiles(rule.WorldMap, spawnBox, MinSpawnAreaTiles);
+
+            if (freeTiles.Count > 0)
+            {
+                coords = Turf.GetTileCenter(_random.Pick(freeTiles));
+            }
         }
 
-        var spawnBox = Box2.CenteredAround(coords.Position, new Vector2(SpawnAreaRadius));
-        var freeTiles = GetFreeTiles(rule.WorldMap, spawnBox, MinSpawnAreaTiles);
-
-        if (freeTiles.Count > 0)
-        {
-            coords = Turf.GetTileCenter(_random.Pick(freeTiles));
-        }
+        var mob = _stationSpawn.SpawnPlayerMob(coords, null, ev.Profile, null, null);
+        _playerPersistence.Bind(mob, ev.Player, ev.Profile);
+        if (restored)
+            _playerPersistence.ApplyProgress(mob, ev.Player, ev.Profile);
 
         var newMind = _mind.CreateMind(ev.Player.UserId, ev.Player.Name);
         _mind.SetUserId(newMind, ev.Player.UserId);
-
-        var mob = _stationSpawn.SpawnPlayerMob(coords, null, ev.Profile, null, null);
         _mind.TransferTo(newMind, mob);
 
         if (HasComp<CEActiveZPhysicsComponent>(mob))

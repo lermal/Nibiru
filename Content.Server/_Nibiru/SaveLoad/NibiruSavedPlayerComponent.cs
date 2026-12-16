@@ -9,6 +9,9 @@ public sealed partial class NibiruSavedPlayerComponent : Component
     [DataField("userId")]
     public string UserId = string.Empty;
 
+    [DataField("slot")]
+    public int Slot;
+
     [DataField("characterName")]
     public string CharacterName = string.Empty;
 }

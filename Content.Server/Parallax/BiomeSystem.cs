@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Numerics;
 using System.Threading.Tasks;
+using Content.Server._Nibiru.World.Persistence;
 using Content.Server.Atmos.EntitySystems;
 using Content.Server.Decals;
 using Content.Server.Ghost.Roles.Components;
@@ -57,6 +58,7 @@ public sealed partial class BiomeSystem : SharedBiomeSystem
     [Dependency] private IPlayerManager _playerManager = default!;
     [Dependency] private IRobustRandom _random = default!;
     [Dependency] private AtmosphereSystem _atmos = default!;
+    [Dependency] private ChunkPersistenceSystem _chunkPersistence = default!;
     [Dependency] private DecalSystem _decals = default!;
     [Dependency] private SharedMapSystem _mapSystem = default!;
     [Dependency] private SharedPhysicsSystem _physics = default!;
@@ -840,6 +842,13 @@ public sealed partial class BiomeSystem : SharedBiomeSystem
         if (!component.PendingMarkers.TryGetValue(chunk, out var layers))
             return;
 
+        // Persisted regions already contain marker entities; respawning them dirties the whole load range.
+        if (_chunkPersistence.TryLoadChunkAt(gridUid, grid, chunk))
+        {
+            component.PendingMarkers.Remove(chunk);
+            return;
+        }
+
         // This needs to be done separately in case we try to add a marker layer and want to force it on existing
         // loaded chunks.
         component.ModifiedTiles.TryGetValue(chunk, out var modified);
@@ -919,98 +928,105 @@ public sealed partial class BiomeSystem : SharedBiomeSystem
         modified ??= _tilePool.Get();
         _tiles.Clear();
 
-        // Set tiles first
-        for (var x = 0; x < ChunkSize; x++)
+        var restored = _chunkPersistence.TryLoadChunkAt(gridUid, grid, chunk);
+
+        if (!restored)
         {
-            for (var y = 0; y < ChunkSize; y++)
+            // Set tiles first
+            for (var x = 0; x < ChunkSize; x++)
             {
-                var indices = new Vector2i(x + chunk.X, y + chunk.Y);
-
-                // Pass in null so we don't try to get the tileref.
-                if (modified.Contains(indices))
-                    continue;
-
-                // If there's existing data then don't overwrite it.
-                if (_mapSystem.TryGetTileRef(gridUid, grid, indices, out var tileRef) && !tileRef.Tile.IsEmpty)
-                    continue;
-
-                if (!TryGetVariantizedBiomeTile(indices, component.Layers, seed, (gridUid, grid), out var biomeTile))
-                    continue;
-
-                _tiles.Add((indices, biomeTile));
-            }
-        }
-
-        _mapSystem.SetTiles(gridUid, grid, _tiles);
-        _tiles.Clear();
-
-        // Now do entities
-        if (!component.LoadedEntities.TryGetValue(chunk, out var loadedEntities))
-        {
-            loadedEntities = new Dictionary<EntityUid, Vector2i>();
-            component.LoadedEntities.Add(chunk, loadedEntities);
-        }
-
-        for (var x = 0; x < ChunkSize; x++)
-        {
-            for (var y = 0; y < ChunkSize; y++)
-            {
-                var indices = new Vector2i(x + chunk.X, y + chunk.Y);
-
-                if (modified.Contains(indices))
-                    continue;
-
-                // Don't mess with anything that's potentially anchored.
-                var anchored = _mapSystem.GetAnchoredEntitiesEnumerator(gridUid, grid, indices);
-
-                if (anchored.MoveNext(out _) || !TryGetEntity(indices, component, (gridUid, grid), out var entPrototype))
-                    continue;
-
-                // TODO: Fix non-anchored ents spawning.
-                // Just track loaded chunks for now.
-                var ent = Spawn(entPrototype, _mapSystem.GridTileToLocal(gridUid, grid, indices));
-
-                // At least for now unless we do lookups or smth, only work with anchoring.
-                if (_xformQuery.TryGetComponent(ent, out var xform) && !xform.Anchored)
+                for (var y = 0; y < ChunkSize; y++)
                 {
-                    if (!HasComp<MobStateComponent>(ent) && !HasComp<ItemComponent>(ent) && !HasComp<PullableComponent>(ent))
-                        _transform.AnchorEntity((ent, xform), (gridUid, grid), indices);
-                }
+                    var indices = new Vector2i(x + chunk.X, y + chunk.Y);
 
-                if (HasComp<MobStateComponent>(ent))
-                    MarkBiomeMob(ent);
-
-                loadedEntities.Add(ent, indices);
-            }
-        }
-
-        // Decals
-        var loadedDecals = new Dictionary<uint, Vector2i>();
-        component.LoadedDecals.Add(chunk, loadedDecals);
-
-        for (var x = 0; x < ChunkSize; x++)
-        {
-            for (var y = 0; y < ChunkSize; y++)
-            {
-                var indices = new Vector2i(x + chunk.X, y + chunk.Y);
-
-                if (modified.Contains(indices))
-                    continue;
-
-                // Don't mess with anything that's potentially anchored.
-                var anchored = _mapSystem.GetAnchoredEntitiesEnumerator(gridUid, grid, indices);
-
-                if (anchored.MoveNext(out _) || !TryGetDecals(indices, component.Layers, seed, (gridUid, grid), out var decals))
-                    continue;
-
-                foreach (var decal in decals)
-                {
-                    if (!_decals.TryAddDecal(decal.ID, new EntityCoordinates(gridUid, decal.Position), out var dec))
+                    // Pass in null so we don't try to get the tileref.
+                    if (modified.Contains(indices))
                         continue;
 
-                    loadedDecals.Add(dec, indices);
+                    // If there's existing data then don't overwrite it.
+                    if (_mapSystem.TryGetTileRef(gridUid, grid, indices, out var tileRef) && !tileRef.Tile.IsEmpty)
+                        continue;
+
+                    if (!TryGetVariantizedBiomeTile(indices, component.Layers, seed, (gridUid, grid), out var biomeTile))
+                        continue;
+
+                    _tiles.Add((indices, biomeTile));
                 }
             }
+
+            _mapSystem.SetTiles(gridUid, grid, _tiles);
+            _tiles.Clear();
+
+            // Now do entities
+            if (!component.LoadedEntities.TryGetValue(chunk, out var loadedEntities))
+            {
+                loadedEntities = new Dictionary<EntityUid, Vector2i>();
+                component.LoadedEntities.Add(chunk, loadedEntities);
+            }
+
+            for (var x = 0; x < ChunkSize; x++)
+            {
+                for (var y = 0; y < ChunkSize; y++)
+                {
+                    var indices = new Vector2i(x + chunk.X, y + chunk.Y);
+
+                    if (modified.Contains(indices))
+                        continue;
+
+                    // Don't mess with anything that's potentially anchored.
+                    var anchored = _mapSystem.GetAnchoredEntitiesEnumerator(gridUid, grid, indices);
+
+                    if (anchored.MoveNext(out _) || !TryGetEntity(indices, component, (gridUid, grid), out var entPrototype))
+                        continue;
+
+                    // TODO: Fix non-anchored ents spawning.
+                    // Just track loaded chunks for now.
+                    var ent = Spawn(entPrototype, _mapSystem.GridTileToLocal(gridUid, grid, indices));
+
+                    // At least for now unless we do lookups or smth, only work with anchoring.
+                    if (_xformQuery.TryGetComponent(ent, out var xform) && !xform.Anchored)
+                    {
+                        if (!HasComp<MobStateComponent>(ent) && !HasComp<ItemComponent>(ent) && !HasComp<PullableComponent>(ent))
+                            _transform.AnchorEntity((ent, xform), (gridUid, grid), indices);
+                    }
+
+                    if (HasComp<MobStateComponent>(ent))
+                        MarkBiomeMob(ent);
+
+                    loadedEntities.Add(ent, indices);
+                }
+            }
+
+            // Decals
+            var loadedDecals = new Dictionary<uint, Vector2i>();
+            component.LoadedDecals.Add(chunk, loadedDecals);
+
+            for (var x = 0; x < ChunkSize; x++)
+            {
+                for (var y = 0; y < ChunkSize; y++)
+                {
+                    var indices = new Vector2i(x + chunk.X, y + chunk.Y);
+
+                    if (modified.Contains(indices))
+                        continue;
+
+                    // Don't mess with anything that's potentially anchored.
+                    var anchored = _mapSystem.GetAnchoredEntitiesEnumerator(gridUid, grid, indices);
+
+                    if (anchored.MoveNext(out _) || !TryGetDecals(indices, component.Layers, seed, (gridUid, grid), out var decals))
+                        continue;
+
+                    foreach (var decal in decals)
+                    {
+                        if (!_decals.TryAddDecal(decal.ID, new EntityCoordinates(gridUid, decal.Position), out var dec))
+                            continue;
+
+                        loadedDecals.Add(dec, indices);
+                    }
+                }
+            }
+
+            _chunkPersistence.CaptureRegion(gridUid, grid, chunk, ChunkSize);
         }
 
         if (modified.Count == 0)
@@ -1068,6 +1084,11 @@ public sealed partial class BiomeSystem : SharedBiomeSystem
         component.ModifiedTiles.TryGetValue(chunk, out var modified);
         modified ??= new HashSet<Vector2i>();
 
+        _chunkPersistence.CaptureRegion(gridUid, grid, chunk, ChunkSize, markDirty: false);
+
+        _chunkPersistence.BeginSuppressTileDirty();
+        try
+        {
         // Delete decals — tracking may be empty after map reload from save
         if (component.LoadedDecals.TryGetValue(chunk, out var decals))
         {
@@ -1146,6 +1167,8 @@ public sealed partial class BiomeSystem : SharedBiomeSystem
 
             component.LoadedEntities.Remove(chunk);
         }
+
+        _chunkPersistence.PurgeRegion(gridUid, grid, chunk, ChunkSize);
 
         // Unset tiles (if the data is custom)
 
@@ -1228,7 +1251,22 @@ public sealed partial class BiomeSystem : SharedBiomeSystem
             }
         }
 
-        _mapSystem.SetTiles(gridUid, grid, tiles);
+        _chunkPersistence.BeginSuppressTileDirty();
+        try
+        {
+            _mapSystem.SetTiles(gridUid, grid, tiles);
+        }
+        finally
+        {
+            _chunkPersistence.EndSuppressTileDirty();
+        }
+
+        }
+        finally
+        {
+            _chunkPersistence.EndSuppressTileDirty();
+        }
+
         tiles.Clear();
         component.LoadedChunks.Remove(chunk);
 

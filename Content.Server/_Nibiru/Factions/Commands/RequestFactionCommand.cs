@@ -67,12 +67,7 @@ public sealed class LateJoinFactionCommand : IConsoleCommand
         rule.OnLateJoinFactionChoice(player, args.Length > 0 ? args[0] : null);
 
         var ticker = entityManager.System<GameTicker>();
-        var query = entityManager.EntityQueryEnumerator<StationDataComponent>();
-        while (query.MoveNext(out var uid, out var comp))
-        {
-            ticker.MakeJoinGame(player, uid);
-            break;
-        }
+        ticker.MakeJoinGame(player, EntityUid.Invalid);
 
         shell.WriteLine($"Joining faction: {(args.Length > 0 ? args[0] : "none")}");
     }
@@ -97,22 +92,34 @@ public sealed class LateJoinSoloCommand : IConsoleCommand
         }
 
         var player = shell.Player;
+        var entityManager = IoCManager.Resolve<IEntityManager>();
+        var rule = entityManager.System<NibiruSurvivalRuleSystem>();
+        rule.OnLateJoinFactionChoice(player, null);
 
-        if (player == null)
+        var ticker = entityManager.System<GameTicker>();
+        ticker.MakeJoinGame(player, EntityUid.Invalid);
+
+        shell.WriteLine("Spawning solo...");
+    }
+}
+
+[AnyCommand]
+public sealed class LateJoinLoadCommand : IConsoleCommand
+{
+    public string Command => "latejoin_load";
+    public string Description => "Join the round as a saved character";
+    public string Help => "latejoin_load [characterName]";
+
+    public void Execute(IConsoleShell shell, string argStr, string[] args)
+    {
+        if (shell.Player == null)
         {
+            shell.WriteError("This command can only be used by players");
             return;
         }
 
-        var entityManager = IoCManager.Resolve<IEntityManager>();
-        var ticker = entityManager.System<GameTicker>();
-        var query = entityManager.EntityQueryEnumerator<StationDataComponent>();
-
-        while (query.MoveNext(out var uid, out var comp))
-        {
-            ticker.MakeJoinGame(player, uid);
-            break;
-        }
-
-        shell.WriteLine("Spawning solo...");
+        var ticker = IoCManager.Resolve<IEntityManager>().System<GameTicker>();
+        ticker.MakeJoinGame(shell.Player, EntityUid.Invalid);
+        shell.WriteLine("Loading saved character...");
     }
 }

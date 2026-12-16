@@ -249,6 +249,91 @@ public sealed partial class FactionSystem
         return false;
     }
 
+    public bool TryRestorePlayerFaction(EntityUid player, string factionName, string rank, bool isCreator)
+    {
+        if (string.IsNullOrWhiteSpace(factionName))
+            return false;
+
+        if (!TryGetFactionData(factionName, out var factionData))
+            return false;
+
+        var playerFaction = EnsureComp<FactionComponent>(player);
+        playerFaction.FactionName = factionName;
+        playerFaction.AllMembers = factionData.AllMembers ?? new();
+        playerFaction.FactionColor = factionData.Color;
+        playerFaction.Description = factionData.Description;
+        playerFaction.IconPath = factionData.IconPath;
+        playerFaction.Status = factionData.Status;
+        playerFaction.IsRecruiting = factionData.IsRecruiting;
+        playerFaction.Roles = factionData.Roles;
+        playerFaction.WhiteListSpecies = factionData.WhiteListSpecies;
+        playerFaction.WhiteListGender = factionData.WhiteListGender;
+        playerFaction.WhiteListSkinColors = factionData.WhiteListSkinColors;
+        playerFaction.WhiteListNames = factionData.WhiteListNames;
+        playerFaction.LogoBackground = factionData.LogoBackground;
+        if (factionData.LogoPixels != null)
+            playerFaction.LogoPixels = new List<Color>(factionData.LogoPixels);
+        if (factionData.LogoPixels8x8 != null)
+            playerFaction.LogoPixels8x8 = new List<Color>(factionData.LogoPixels8x8);
+
+        AddToAllMembers(playerFaction, player);
+
+        if (isCreator)
+        {
+            playerFaction.IsCreator = true;
+            playerFaction.Leader = player;
+            playerFaction.Rank = string.IsNullOrEmpty(rank)
+                ? Loc.GetString("faction-default-rank-leader")
+                : rank;
+            Dirty(player, playerFaction);
+            RegisterFaction(playerFaction);
+            return true;
+        }
+
+        playerFaction.IsCreator = false;
+        playerFaction.Rank = string.IsNullOrEmpty(rank)
+            ? Loc.GetString("faction-default-rank-recruit")
+            : rank;
+
+        var leaderUid = GetEntity(factionData.Leader);
+        if (_entityManager.EntityExists(leaderUid))
+        {
+            playerFaction.Leader = leaderUid;
+            if (TryComp<FactionComponent>(leaderUid, out var leaderComp))
+            {
+                if (!leaderComp.Members.Contains(player))
+                    leaderComp.Members.Add(player);
+
+                AddToAllMembers(leaderComp, player);
+
+                if (leaderComp.ResearchServer is { } researchServer && Exists(researchServer))
+                    playerFaction.ResearchServer = researchServer;
+
+                Dirty(leaderUid, leaderComp);
+                UpdateFactionRegistry(leaderComp);
+            }
+        }
+
+        if (playerFaction.ResearchServer is null)
+        {
+            var memberQuery = EntityQueryEnumerator<FactionComponent>();
+            while (memberQuery.MoveNext(out _, out var memberFaction))
+            {
+                if (memberFaction.FactionName != factionName)
+                    continue;
+
+                if (memberFaction.ResearchServer is not { } researchServer || !Exists(researchServer))
+                    continue;
+
+                playerFaction.ResearchServer = researchServer;
+                break;
+            }
+        }
+
+        Dirty(player, playerFaction);
+        return true;
+    }
+
     /// <summary>
     /// Add player to the list of all faction members.
     /// If the player is already in the list, skip.

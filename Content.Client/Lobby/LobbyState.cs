@@ -39,6 +39,8 @@ namespace Content.Client.Lobby
         protected override Type? LinkedScreenType { get; } = typeof(LobbyGui);
         public LobbyGui? Lobby;
         private LateJoinGui? _lateJoinGui;
+        private bool _pendingLateJoin;
+        private bool _receivedSavedCharacters;
 
         protected override void Startup()
         {
@@ -71,6 +73,10 @@ namespace Content.Client.Lobby
 
             UpdateLobbyUi();
 
+            _gameTicker.SavedCharactersAvailableUpdated += OnSavedCharactersAvailable;
+            if (_gameTicker.IsGameStarted)
+                _gameTicker.RequestSavedCharacter();
+
             Lobby.CharacterPreview.CharacterSetupButton.OnPressed += OnSetupPressed;
             Lobby.ReadyButton.OnPressed += OnReadyPressed;
             Lobby.ReadyButton.OnToggled += OnReadyToggled;
@@ -87,7 +93,10 @@ namespace Content.Client.Lobby
             _gameTicker.InfoBlobUpdated -= UpdateLobbyUi;
             _gameTicker.LobbyStatusUpdated -= LobbyStatusUpdated;
             _gameTicker.LobbyLateJoinStatusUpdated -= LobbyLateJoinStatusUpdated;
+            _gameTicker.SavedCharactersAvailableUpdated -= OnSavedCharactersAvailable;
             _contentAudioSystem.LobbySoundtrackChanged -= UpdateLobbySoundtrackInfo;
+            _pendingLateJoin = false;
+            _receivedSavedCharacters = false;
 
             _voteManager.ClearPopupContainer();
 
@@ -119,6 +128,35 @@ namespace Content.Client.Lobby
             {
                 return;
             }
+
+            TryLateJoin();
+        }
+
+        private void OnSavedCharactersAvailable(List<string> _)
+        {
+            _receivedSavedCharacters = true;
+            if (_pendingLateJoin)
+                TryLateJoin();
+        }
+
+        private void TryLateJoin()
+        {
+            var selectedName = _preferencesManager.Preferences?.SelectedCharacter?.Name;
+            if (!string.IsNullOrEmpty(selectedName) && _gameTicker.SavedCharacters.Contains(selectedName))
+            {
+                _pendingLateJoin = false;
+                _consoleHost.ExecuteCommand("latejoin_load");
+                return;
+            }
+
+            if (!_receivedSavedCharacters)
+            {
+                _pendingLateJoin = true;
+                _gameTicker.RequestSavedCharacter();
+                return;
+            }
+
+            _pendingLateJoin = false;
 
             if (_lateJoinGui != null && _lateJoinGui.IsOpen)
             {
@@ -209,6 +247,9 @@ namespace Content.Client.Lobby
         {
             UpdateLobbyBackground();
             UpdateLobbyUi();
+
+            if (_gameTicker.IsGameStarted)
+                _gameTicker.RequestSavedCharacter();
         }
 
         private void LobbyLateJoinStatusUpdated()

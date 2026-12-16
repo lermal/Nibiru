@@ -1,3 +1,4 @@
+using System.IO;
 using System.Linq;
 using Content.Server._Nibiru.Construction;
 using Content.Server.Research.Components;
@@ -28,6 +29,7 @@ public sealed partial class ResearchSystem
         BindFactionMembersToServer(tableFaction.FactionName, factionServer);
         ConnectFactionClient(table, factionServer);
         UpdateFancyConsoleInterface(table);
+        PersistFactionResearch(tableFaction.FactionName, factionServer);
     }
 
     public void ClearFactionResearch(string factionName)
@@ -175,6 +177,7 @@ public sealed partial class ResearchSystem
             researchServer.ServerName = $"{factionName} Research";
 
         BindFactionMembersToServer(factionName, server);
+        ApplyPersistedResearch(factionName, server);
         return server;
     }
 
@@ -307,5 +310,109 @@ public sealed partial class ResearchSystem
 
             faction.ResearchServer = null;
         }
+    }
+
+    private void PersistFactionResearchFromServer(EntityUid server)
+    {
+        if (!HasComp<FactionResearchServerComponent>(server))
+            return;
+
+        if (!TryComp<FactionComponent>(server, out var faction) || string.IsNullOrWhiteSpace(faction.FactionName))
+            return;
+
+        PersistFactionResearch(faction.FactionName, server);
+    }
+
+    private void PersistFactionResearch(string factionName, EntityUid server)
+    {
+        if (!TryComp<TechnologyDatabaseComponent>(server, out var database))
+            return;
+
+        var points = 0;
+        if (TryComp<ResearchServerComponent>(server, out var researchServer))
+            points = researchServer.Points;
+
+        try
+        {
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write((byte)1);
+                writer.Write(points);
+                writer.Write(database.MainDiscipline ?? string.Empty);
+                writer.Write(database.CurrentEpoch ?? string.Empty);
+                WriteStrings(writer, database.UnlockedTechnologies);
+                WriteStrings(writer, database.UnlockedRecipes);
+                WriteStrings(writer, database.UnlockedCrafts);
+                WriteStrings(writer, database.UnlockedEpochs);
+            }
+
+            _chunks.UpsertFactionResearch(factionName, stream.ToArray());
+        }
+        catch (Exception e)
+        {
+            Log.Error("Failed to persist research for faction {Faction}: {Error}", factionName, e);
+        }
+    }
+
+    private void ApplyPersistedResearch(string factionName, EntityUid server)
+    {
+        if (!_chunks.TryGetFactionResearch(factionName, out var blob) || blob.Length < 1 || blob[0] != 1)
+            return;
+
+        if (!TryComp<TechnologyDatabaseComponent>(server, out var database))
+            return;
+
+        try
+        {
+            using var stream = new MemoryStream(blob, writable: false);
+            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8);
+            reader.ReadByte();
+
+            var points = reader.ReadInt32();
+            var mainDiscipline = reader.ReadString();
+            var currentEpoch = reader.ReadString();
+            database.MainDiscipline = string.IsNullOrEmpty(mainDiscipline) ? null : mainDiscipline;
+            if (!string.IsNullOrEmpty(currentEpoch))
+                database.CurrentEpoch = currentEpoch;
+
+            database.UnlockedTechnologies = ReadStrings(reader);
+            database.UnlockedRecipes = ReadStrings(reader);
+            database.UnlockedCrafts = ReadStrings(reader);
+            database.UnlockedEpochs = ReadStrings(reader);
+            Dirty(server, database);
+
+            if (TryComp<ResearchServerComponent>(server, out var researchServer))
+            {
+                var delta = points - researchServer.Points;
+                if (delta != 0)
+                    ModifyServerPoints(server, delta, researchServer);
+            }
+
+            PushFactionCrafts(server);
+        }
+        catch (Exception e)
+        {
+            Log.Error("Failed to restore research for faction {Faction}: {Error}", factionName, e);
+        }
+    }
+
+    private static void WriteStrings(BinaryWriter writer, List<string>? values)
+    {
+        writer.Write(values?.Count ?? 0);
+        if (values == null)
+            return;
+
+        foreach (var value in values)
+            writer.Write(value ?? string.Empty);
+    }
+
+    private static List<string> ReadStrings(BinaryReader reader)
+    {
+        var count = reader.ReadInt32();
+        var values = new List<string>(count);
+        for (var i = 0; i < count; i++)
+            values.Add(reader.ReadString());
+        return values;
     }
 }

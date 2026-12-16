@@ -57,6 +57,13 @@ public sealed partial class NibiruFactionLeaderSystem : EntitySystem
 
         if (_pendingLeaders.TryGetValue(userId, out var prefs))
         {
+            if (HasComp<FactionComponent>(mob) ||
+                _factionSystem.FactionExists(prefs.FactionName) ||
+                _factionSystem.IsFactionDeleted(prefs.FactionName))
+            {
+                _pendingLeaders.Remove(userId);
+                return;
+            }
             var factionComp = EnsureComp<FactionComponent>(mob);
             factionComp.FactionName = prefs.FactionName;
             factionComp.Description = prefs.Description;
@@ -101,6 +108,11 @@ public sealed partial class NibiruFactionLeaderSystem : EntitySystem
 
         if (ev.Profile is not HumanoidCharacterProfile profile
             || string.IsNullOrWhiteSpace(profile.FactionName))
+            return;
+
+        if (HasComp<FactionComponent>(mob) ||
+            _factionSystem.FactionExists(profile.FactionName) ||
+            _factionSystem.IsFactionDeleted(profile.FactionName))
             return;
 
         var comp = EnsureComp<FactionComponent>(mob);

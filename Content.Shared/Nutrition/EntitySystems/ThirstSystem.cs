@@ -90,6 +90,11 @@ public sealed partial class ThirstSystem : EntitySystem
         return result;
     }
 
+    public float GetThirst(ThirstComponent component)
+    {
+        return component.CurrentThirst;
+    }
+
     public void ModifyThirst(EntityUid uid, ThirstComponent component, float amount)
     {
         SetThirst(uid, component, component.CurrentThirst + amount);
